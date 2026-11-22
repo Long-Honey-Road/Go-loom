@@ -15,6 +15,7 @@ import (
 
 	oai "github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v3/packages/respjson"
 	"github.com/openai/openai-go/v3/shared"
 
 	"github.com/Long-Honey-Road/Go-loom/model"
@@ -24,7 +25,7 @@ type Config struct {
 	BaseURL string
 	Model   string
 	APIKey  string
-	// ReasoningEffort is sent as reasoning_effort when set; "none" turns Qwen thinking off.
+	// ReasoningEffort is sent as reasoning_effort when set; "none" turns thinking off.
 	ReasoningEffort string
 	// MaxRetries is the SDK retry budget for 429 and 5xx; zero means a single attempt.
 	MaxRetries int
@@ -242,8 +243,23 @@ func cut(s string, n int) string {
 	return s[:n] + "…"
 }
 
-// Stream streams the answer; text deltas go to onDelta, tool calls arrive assembled in the response.
-func (c *Client) Stream(ctx context.Context, req model.Request, onDelta func(string)) (model.Response, error) {
+func readReasoning(fields map[string]respjson.Field) string {
+	for _, key := range []string{"reasoning_content", "reasoning"} {
+		field, ok := fields[key]
+		if !ok {
+			continue
+		}
+
+		var text string
+		if err := json.Unmarshal([]byte(field.Raw()), &text); err == nil && text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+// Stream delivers answer and reasoning deltas through callbacks and returns assembled tool calls.
+func (c *Client) Stream(ctx context.Context, req model.Request, callbacks model.StreamCallbacks) (model.Response, error) {
 	params, err := c.params(req)
 	if err != nil {
 		return model.Response{}, err
@@ -255,11 +271,25 @@ func (c *Client) Stream(ctx context.Context, req model.Request, onDelta func(str
 	defer stream.Close()
 	var acc oai.ChatCompletionAccumulator
 	for stream.Next() {
+
 		chunk := stream.Current()
 		acc.AddChunk(chunk)
-		if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != "" {
-			onDelta(chunk.Choices[0].Delta.Content)
+
+		if len(chunk.Choices) == 0 {
+			continue
 		}
+		delta := chunk.Choices[0].Delta
+
+		if callbacks.OnReasoning != nil {
+			if text := readReasoning(delta.JSON.ExtraFields); text != "" {
+				callbacks.OnReasoning(text)
+			}
+		}
+
+		if callbacks.OnAnswer != nil && delta.Content != "" {
+			callbacks.OnAnswer(delta.Content)
+		}
+
 	}
 	if err := stream.Err(); err != nil {
 		return model.Response{}, classify(err)

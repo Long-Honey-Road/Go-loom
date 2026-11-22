@@ -58,7 +58,7 @@ type recorder struct {
 func (r *recorder) stream() Stream {
 	return Stream{
 		Waiting:  func() { r.waits++ },
-		Delta:    func(d string) { r.text.WriteString(d) },
+		OnAnswer: func(d string) { r.text.WriteString(d) },
 		Reset:    func() { r.resets++; r.text.Reset() },
 		ToolCall: func(c model.ToolCall) { r.calls = append(r.calls, c.Name) },
 		Event:    func(e tool.Event) { r.events = append(r.events, e) },
@@ -246,9 +246,9 @@ func TestMiddlewareOrder(t *testing.T) {
 	var order []string
 	mw := func(name string) ModelMiddleware {
 		return func(next ModelFunc) ModelFunc {
-			return func(ctx context.Context, req model.Request, d func(string)) (model.Response, error) {
+			return func(ctx context.Context, req model.Request, callbacks model.StreamCallbacks) (model.Response, error) {
 				order = append(order, name)
-				return next(ctx, req, d)
+				return next(ctx, req, callbacks)
 			}
 		}
 	}
@@ -297,14 +297,23 @@ func (slow) Chat(ctx context.Context, _ model.Request) (model.Response, error) {
 	return model.Response{}, ctx.Err()
 }
 
-func (s slow) Stream(ctx context.Context, req model.Request, _ func(string)) (model.Response, error) {
+func (s slow) Stream(ctx context.Context, req model.Request, _ model.StreamCallbacks) (model.Response, error) {
 	return s.Chat(ctx, req)
 }
 
 func TestTimeout(t *testing.T) {
 	_, err := New(slow{}, Timeout(20*time.Millisecond)).Run(context.Background(), ask("x"))
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("err = %v", err)
+	if !errors.Is(err, ErrTurnTimeout) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want ErrTurnTimeout and DeadlineExceeded", err)
+	}
+}
+
+func TestParentDeadlineKeepsItsCause(t *testing.T) {
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	_, err := New(slow{}).Run(ctx, ask("x"))
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrTurnTimeout) {
+		t.Fatalf("err = %v, want only the parent DeadlineExceeded", err)
 	}
 }
 

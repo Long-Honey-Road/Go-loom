@@ -124,10 +124,10 @@ func (s Step) WithFinish(r model.FinishReason) Step {
 	return s
 }
 
-// Stream answers like Chat and replays the text word by word through onDelta.
-func (c *Client) Stream(ctx context.Context, req model.Request, onDelta func(string)) (model.Response, error) {
+// Stream answers like Chat and replays the text word by word through callbacks.OnAnswer.
+func (c *Client) Stream(ctx context.Context, req model.Request, callbacks model.StreamCallbacks) (model.Response, error) {
 	resp, err := c.Chat(ctx, req)
-	if err != nil {
+	if err != nil || callbacks.OnAnswer == nil {
 		return resp, err
 	}
 	text := resp.Message.Content
@@ -136,7 +136,7 @@ func (c *Client) Stream(ctx context.Context, req model.Request, onDelta func(str
 		if i < 0 {
 			i = len(text) - 1
 		}
-		onDelta(text[:i+1])
+		callbacks.OnAnswer(text[:i+1])
 		text = text[i+1:]
 	}
 	return resp, nil

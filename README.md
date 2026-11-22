@@ -38,7 +38,10 @@ a := agent.New(m, agent.Tools(tool.MustSet(weather)))
 res, err := a.Run(ctx, agent.Turn{
     System:   "You answer about the weather.",
     Messages: []model.Message{{Role: model.RoleUser, Content: "How warm is it in Paris?"}},
-    Stream:   agent.Stream{Delta: func(d string) { fmt.Print(d) }},
+    Stream: agent.Stream{
+        OnAnswer:    func(d string) { fmt.Print(d) },
+        OnReasoning: func(d string) { fmt.Fprint(os.Stderr, d) },
+    },
 })
 ```
 

@@ -10,7 +10,7 @@ import (
 )
 
 // ModelFunc is one model call inside a turn.
-type ModelFunc func(ctx context.Context, req model.Request, onDelta func(text string)) (model.Response, error)
+type ModelFunc func(ctx context.Context, req model.Request, callbacks model.StreamCallbacks) (model.Response, error)
 
 // ModelMiddleware wraps model calls: change the request, look at the response, retry, log, count tokens.
 type ModelMiddleware func(next ModelFunc) ModelFunc

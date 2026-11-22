@@ -21,7 +21,8 @@ res, err := agent.New(m, agent.Tools(set)).Run(ctx, turn)
 |---|---|
 | `fake.Text(s)` | текст |
 | `fake.ToolCall(name, args)` | один вызов инструмента. `args` сериализуется в JSON, ID вызова — `call_<name>` |
-| `.WithText(s)` | текст перед вызовом, как модель, «думающая вслух» |
+| `.WithText(s)` | текст перед вызовом инструмента, доступный через `OnAnswer` |
+| `.WithFinish(r)` | причина завершения, например `model.FinishLength` |
 | `fake.JSON(v)` | `v` в JSON, как ответ под `Format` |
 | `fake.Fail(err)` | ошибка, например `model.ErrUnavailable` |
 | `.Expect(func(model.Request) error)` | проверка запроса этого шага. Ошибка проверки становится ошибкой вызова |
@@ -30,8 +31,9 @@ res, err := agent.New(m, agent.Tools(set)).Run(ctx, turn)
 - `m.Calls()` — все запросы к модели: какие инструменты предложены, что в истории;
 - `m.Remaining()` — сколько шагов осталось. Ноль значит, что сценарий отыгран целиком.
 
-Сценарий кончился — `fake.ErrScriptExhausted`. `Stream` отдаёт текст по словам, так что стриминг тоже
-проверяется. `fake.NewEcho(text)` отвечает одним текстом на всё: годится для демо и работы над UI без модели.
+Сценарий кончился — `fake.ErrScriptExhausted`. `Stream` отдаёт текст по словам через `OnAnswer`.
+Рассуждения OpenAI-адаптера можно проверить локальным SSE-сервером, как в `model/openai/stream_test.go`.
+`fake.NewEcho(text)` отвечает одним текстом на всё и подходит для демо без модели.
 
 ## Что проверять
 

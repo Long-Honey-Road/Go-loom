@@ -53,7 +53,7 @@ func main() {
 			System:   "You are a concise assistant. Use tools for facts you cannot know.",
 			Messages: history,
 			Stream: agent.Stream{
-				Delta:    func(d string) { fmt.Print(d) },
+				OnAnswer: func(d string) { fmt.Print(d) },
 				Reset:    func() { fmt.Println() },
 				ToolCall: func(c model.ToolCall) { fmt.Printf("[%s %s]\n", c.Name, c.Arguments) },
 			},

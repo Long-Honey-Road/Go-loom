@@ -10,25 +10,40 @@
 | `ToolCall` | просьба модели вызвать инструмент: `ID`, `Name`, `Arguments` (JSON) |
 | `ToolDef` | инструмент, каким его видит модель: имя, описание, JSON Schema аргументов. Обычно его строит `tool.Set.Defs` |
 | `Request` | `Messages`, `Tools`, `Format` (ответ строго в JSON по схеме), `ReasoningEffort` на один вызов |
-| `Response` | `Message` ассистента и `Usage` (токены промпта и ответа) |
+| `Response` | `Message` ассистента, `Usage` (токены промпта и генерации), `FinishReason` |
 
 ## Model
 
 ```go
+type StreamCallbacks struct {
+    OnAnswer    func(text string)
+    OnReasoning func(text string)
+}
+
 type Model interface {
     Chat(ctx context.Context, req Request) (Response, error)
-    Stream(ctx context.Context, req Request, onDelta func(text string)) (Response, error)
+    Stream(ctx context.Context, req Request, callbacks StreamCallbacks) (Response, error)
 }
 ```
 
-`Stream` отдаёт текст кусками по мере генерации. Вызовы инструментов приходят уже собранными в `Response`.
-Агент всегда пользуется `Stream`. `Chat` нужен для вызовов вне цикла: классификация, JSON по схеме.
+`Stream` отдаёт куски текста через `OnAnswer` и, если провайдер прислал рассуждения, через `OnReasoning`.
+Обе функции необязательны. Передай `StreamCallbacks{}`, если нужен только итоговый `Response`.
+В `Response.Message` остаются текст ответа и собранные вызовы инструментов. Агент пользуется `Stream`, а
+`Chat` подходит для одиночных вызовов без колбэков.
 
-**Ошибки.** Адаптер оборачивает сбои в:
-- `ErrUnavailable` — сеть, таймаут, 429, 5xx. Можно повторить, в том числе на другой модели.
-- `ErrBadResponse` — ответ нельзя использовать, например аргументы инструмента не JSON.
+`FinishReason` сообщает, почему модель остановилась. Значения loom — `FinishStop` (обычное завершение),
+`FinishLength` (лимит токенов), `FinishToolCalls` (вызов инструментов) и `FinishFiltered` (фильтр провайдера).
+Пустое значение означает, что причина не указана. Незнакомые значения OpenAI-адаптер сохраняет как есть.
 
-Остальные отказы провайдера (400, 401) возвращаются как есть.
+### Ошибки OpenAI-адаптера
+
+- `*model.APIError` содержит HTTP-статус, сообщение провайдера (если доступно), метод и путь запроса, а также
+  исходную ошибку SDK. Достать поля можно через `errors.AsType[*model.APIError](err)`.
+- `errors.Is(err, model.ErrUnavailable)` срабатывает для 429, 5xx и прочих ошибок SDK, например сетевого сбоя.
+  Для 400 и 401 эта проверка возвращает `false`. Отмена и истекший дедлайн контекста сохраняют свои категории
+  `context.Canceled` и `context.DeadlineExceeded` без метки `ErrUnavailable`.
+- `model.ErrBadResponse` означает, что ответ нельзя использовать. Например, аргументы инструмента содержат
+  битый JSON, поток не содержит вариантов ответа или сервер прислал HTML вместо SSE.
 
 **`Format` и инструменты вместе не шлите.** Локальная Qwen при заданном формате не вызывает инструменты.
 Сначала ход с инструментами, потом отдельный вызов `Chat` с `Format`.
@@ -74,7 +89,9 @@ m := openai.New(openai.Config{
 | `Format` | уходит как `response_format: json_schema` со `strict: true` |
 
 Стриминг собирает вызовы инструментов из дельт и просит у провайдера счёт токенов (`include_usage`). Текст,
-который модель пишет перед вызовом инструмента, приходит в `onDelta`, а агент потом шлёт `Stream.Reset`.
+который модель пишет перед вызовом инструмента, приходит в `OnAnswer`, а агент потом вызывает `Stream.Reset`.
+Для `OnReasoning` адаптер читает непустую строку из `delta.reasoning_content` или `delta.reasoning` в этом порядке.
+`ReasoningEffort` управляет параметром запроса, а `OnReasoning` получает данные, которые сервер действительно прислал.
 
 ## Своя модель
 

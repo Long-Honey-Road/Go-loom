@@ -81,8 +81,10 @@ type Turn struct {
 type Stream struct {
 	// Waiting: the model is busy, the turn waits for a free one (model.Provider).
 	Waiting func()
-	// Delta: a piece of answer text.
-	Delta func(text string)
+	// OnAnswer: delta is a piece of answer text.
+	OnAnswer func(delta string)
+	// OnReasoning: delta is a piece of reasoning text
+	OnReasoning func(delta string)
 	// Reset: forget the text streamed so far; the model went on to call tools or a check asked for another try.
 	Reset func()
 	// ToolCall: a tool is about to run.
@@ -153,7 +155,9 @@ func (a *Agent) Run(ctx context.Context, t Turn) (Result, error) {
 	toolCalls, retries := 0, 0
 
 	for step := 0; ; step++ {
-		req := model.Request{ReasoningEffort: t.ReasoningEffort}
+		req := model.Request{
+			ReasoningEffort: t.ReasoningEffort,
+		}
 		if step < a.maxToolSteps {
 			req.Tools = defs
 		} else if step == a.maxToolSteps && len(defs) > 0 {
@@ -164,10 +168,14 @@ func (a *Agent) Run(ctx context.Context, t Turn) (Result, error) {
 
 		streamed := false
 		callStart := time.Now()
-		resp, err := callModel(ctx, req, func(d string) {
-			streamed = true
-			call(t.Stream.Delta, d)
+		resp, err := callModel(ctx, req, model.StreamCallbacks{
+			OnAnswer: func(d string) {
+				streamed = true
+				call(t.Stream.OnAnswer, d)
+			},
+			OnReasoning: t.Stream.OnReasoning,
 		})
+
 		st := Step{
 			Duration: time.Since(callStart), Usage: resp.Usage, Text: resp.Message.Content,
 			FinishReason: resp.FinishReason,
@@ -261,8 +269,8 @@ func (a *Agent) check(ctx context.Context, ans *Answer) string {
 }
 
 func (a *Agent) modelChain(m model.Model) ModelFunc {
-	f := ModelFunc(func(ctx context.Context, req model.Request, onDelta func(string)) (model.Response, error) {
-		return m.Stream(ctx, req, onDelta)
+	f := ModelFunc(func(ctx context.Context, req model.Request, callbacks model.StreamCallbacks) (model.Response, error) {
+		return m.Stream(ctx, req, callbacks)
 	})
 	for i := len(a.wrapModel) - 1; i >= 0; i-- {
 		f = a.wrapModel[i](f)

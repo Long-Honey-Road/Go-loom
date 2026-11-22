@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Long-Honey-Road/Go-loom/agent"
 	"github.com/Long-Honey-Road/Go-loom/model"
 )
 
@@ -58,7 +59,7 @@ func TestStreamEmitsTextDeltas(t *testing.T) {
 	c := New(Config{BaseURL: s.URL, Model: "m"})
 	var deltas []string
 
-	resp, err := c.Stream(context.Background(), ask(), func(d string) { deltas = append(deltas, d) })
+	resp, err := c.Stream(context.Background(), ask(), model.StreamCallbacks{OnAnswer: func(d string) { deltas = append(deltas, d) }})
 	if err != nil {
 		t.Fatalf("Stream: %v", err)
 	}
@@ -87,7 +88,7 @@ func TestStreamAssemblesToolCalls(t *testing.T) {
 	c := New(Config{BaseURL: s.URL, Model: "m"})
 	deltas := 0
 
-	resp, err := c.Stream(context.Background(), ask(), func(string) { deltas++ })
+	resp, err := c.Stream(context.Background(), ask(), model.StreamCallbacks{OnAnswer: func(string) { deltas++ }})
 	if err != nil {
 		t.Fatalf("Stream: %v", err)
 	}
@@ -106,7 +107,7 @@ func TestStreamRejectsBrokenToolArguments(t *testing.T) {
 		chunk(`{"role":"assistant","tool_calls":[{"index":0,"id":"c","type":"function","function":{"name":"x","arguments":"{oops"}}]}`, ""),
 		chunk(`{}`, "tool_calls"),
 	})
-	_, err := New(Config{BaseURL: s.URL, Model: "m"}).Stream(context.Background(), ask(), func(string) {})
+	_, err := New(Config{BaseURL: s.URL, Model: "m"}).Stream(context.Background(), ask(), model.StreamCallbacks{})
 	if !errors.Is(err, model.ErrBadResponse) {
 		t.Fatalf("error = %v, want ErrBadResponse", err)
 	}
@@ -114,7 +115,7 @@ func TestStreamRejectsBrokenToolArguments(t *testing.T) {
 
 func TestStreamRejectsEmptyStream(t *testing.T) {
 	s, _ := streamServer(t, nil)
-	_, err := New(Config{BaseURL: s.URL, Model: "m"}).Stream(context.Background(), ask(), func(string) {})
+	_, err := New(Config{BaseURL: s.URL, Model: "m"}).Stream(context.Background(), ask(), model.StreamCallbacks{})
 	if !errors.Is(err, model.ErrBadResponse) {
 		t.Fatalf("error = %v, want ErrBadResponse", err)
 	}
@@ -128,7 +129,7 @@ func TestStreamMapsProviderFailure(t *testing.T) {
 	}))
 	t.Cleanup(s.Close)
 
-	_, err := New(Config{BaseURL: s.URL, Model: "m"}).Stream(context.Background(), ask(), func(string) {})
+	_, err := New(Config{BaseURL: s.URL, Model: "m"}).Stream(context.Background(), ask(), model.StreamCallbacks{})
 	if !errors.Is(err, model.ErrUnavailable) {
 		t.Fatalf("error = %v, want ErrUnavailable", err)
 	}
@@ -148,7 +149,7 @@ func TestStreamTimesOutMidStream(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
 
-	_, err := New(Config{BaseURL: s.URL, Model: "m"}).Stream(ctx, ask(), func(string) {})
+	_, err := New(Config{BaseURL: s.URL, Model: "m"}).Stream(ctx, ask(), model.StreamCallbacks{})
 	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, model.ErrUnavailable) {
 		t.Fatalf("error = %v, want DeadlineExceeded, not ErrUnavailable", err)
 	}
@@ -156,7 +157,7 @@ func TestStreamTimesOutMidStream(t *testing.T) {
 
 func TestStreamRejectsInvalidRequest(t *testing.T) {
 	_, err := New(Config{BaseURL: "http://127.0.0.1:1", Model: "m"}).Stream(context.Background(),
-		model.Request{Messages: []model.Message{{Role: "narrator"}}}, func(string) {})
+		model.Request{Messages: []model.Message{{Role: "narrator"}}}, model.StreamCallbacks{})
 	if err == nil || !strings.Contains(err.Error(), "role") {
 		t.Fatalf("error = %v, want unknown role", err)
 	}
@@ -168,7 +169,7 @@ func TestStreamPreservesLengthFinishReason(t *testing.T) {
 		chunk(`{}`, "length"),
 		usageChunk,
 	})
-	resp, err := New(Config{BaseURL: s.URL, Model: "m"}).Stream(context.Background(), ask(), func(string) {})
+	resp, err := New(Config{BaseURL: s.URL, Model: "m"}).Stream(context.Background(), ask(), model.StreamCallbacks{})
 	if err != nil || resp.FinishReason != model.FinishLength || resp.Message.Content != "partial answer" {
 		t.Fatalf("response = %+v, error = %v, want partial answer with FinishLength", resp, err)
 	}
@@ -186,10 +187,45 @@ func TestEmptyStreamContentType(t *testing.T) {
 				fmt.Fprint(w, "<html>proxy login</html>")
 			}))
 			t.Cleanup(s.Close)
-			_, err := New(Config{BaseURL: s.URL, Model: "m"}).Stream(context.Background(), ask(), func(string) {})
+			_, err := New(Config{BaseURL: s.URL, Model: "m"}).Stream(context.Background(), ask(), model.StreamCallbacks{})
 			if !errors.Is(err, model.ErrBadResponse) || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("error = %v, want ErrBadResponse with %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestAgentStreamsReasoningSeparatelyFromAnswer(t *testing.T) {
+	s, _ := streamServer(t, []string{
+		chunk(`{"role":"assistant","reasoning_content":"Считаю\n","reasoning":"ignored"}`, ""),
+		chunk(`{"reasoning_content":{"unexpected":true},"reasoning":"6 × 7","content":"4"}`, ""),
+		chunk(`{"reasoning_content":" "}`, ""),
+		chunk(`{"reasoning_content":null,"content":"2"}`, ""),
+		chunk(`{}`, "stop"),
+		usageChunk,
+	})
+	m := New(Config{BaseURL: s.URL, Model: "m"})
+	var answer, reasoning []string
+	res, err := agent.New(m).Run(context.Background(), agent.Turn{
+		Messages: ask().Messages,
+		Stream: agent.Stream{
+			OnAnswer:    func(d string) { answer = append(answer, d) },
+			OnReasoning: func(d string) { reasoning = append(reasoning, d) },
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(reasoning, []string{"Считаю\n", "6 × 7", " "}) {
+		t.Errorf("reasoning deltas = %q", reasoning)
+	}
+	if !slices.Equal(answer, []string{"4", "2"}) {
+		t.Errorf("answer deltas = %q", answer)
+	}
+	if res.Text != "42" || len(res.Messages) != 1 || res.Messages[0].Content != "42" {
+		t.Errorf("text = %q, messages = %+v, want only the answer", res.Text, res.Messages)
+	}
+	if len(res.Trace.Steps) != 1 || res.Trace.Steps[0].Text != "42" {
+		t.Errorf("trace steps = %+v, want only the answer", res.Trace.Steps)
 	}
 }

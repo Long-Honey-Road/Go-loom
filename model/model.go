@@ -10,8 +10,8 @@ import (
 )
 
 var (
-	// ErrUnavailable means the provider failed or did not answer in time: network, 429, 5xx. A caller may retry
-	// it, possibly on another model.
+	// ErrUnavailable marks provider failures such as network errors, HTTP 429, and HTTP 5xx. A caller may retry
+	// them, possibly on another model. Caller cancellation and deadlines keep their context errors.
 	ErrUnavailable = errors.New("model unavailable")
 	// ErrBadResponse means the provider answered with something unusable, e.g. tool arguments that are not JSON.
 	ErrBadResponse = errors.New("model returned a malformed response")
@@ -95,13 +95,19 @@ type Response struct {
 	FinishReason FinishReason
 }
 
+// StreamCallbacks receives deltas from one model call. Both callbacks are optional.
+type StreamCallbacks struct {
+	OnAnswer    func(text string)
+	OnReasoning func(text string)
+}
+
 // Model is a chat model with tool calling.
 type Model interface {
 	// Chat returns the whole answer at once.
 	Chat(ctx context.Context, req Request) (Response, error)
-	// Stream is Chat that calls onDelta with each piece of answer text as the model writes it. Tool calls arrive
-	// assembled in the response.
-	Stream(ctx context.Context, req Request, onDelta func(text string)) (Response, error)
+	// Stream delivers text and, when available, reasoning as the model writes it. Tool calls arrive assembled
+	// in the response.
+	Stream(ctx context.Context, req Request, callbacks StreamCallbacks) (Response, error)
 }
 
 // Provider hands out a model for a while, e.g. a pool of endpoints with limits on concurrent calls. A Model that
