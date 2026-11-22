@@ -73,10 +73,26 @@ type Usage struct {
 	CompletionTokens int
 }
 
-// Response is the model's message and what it cost.
+// FinishReason is why the model stopped writing. Adapters map their provider's values to these; a value they do
+// not know passes as it is, and empty means the provider did not say.
+type FinishReason string
+
+const (
+	// FinishStop: the model finished on its own.
+	FinishStop FinishReason = "stop"
+	// FinishLength: cut by the token limit; the text or the tool arguments are incomplete.
+	FinishLength FinishReason = "length"
+	// FinishToolCalls: stopped to call tools.
+	FinishToolCalls FinishReason = "tool_calls"
+	// FinishFiltered: cut by the provider's content filter.
+	FinishFiltered FinishReason = "filtered"
+)
+
+// Response is the model's message, why it stopped and what it cost.
 type Response struct {
-	Message Message
-	Usage   Usage
+	Message      Message
+	Usage        Usage
+	FinishReason FinishReason
 }
 
 // Model is a chat model with tool calling.

@@ -17,7 +17,10 @@ import (
 )
 
 // ErrNoMessages: a turn needs at least one message.
-var ErrNoMessages = errors.New("agent: turn has no messages")
+var (
+	ErrNoMessages  = errors.New("agent: turn has no messages")
+	ErrTurnTimeout = errors.New("agent: turn time out")
+)
 
 const (
 	defaultMaxToolSteps = 6
@@ -112,6 +115,9 @@ func (a *Agent) Run(ctx context.Context, t Turn) (Result, error) {
 	res := Result{Trace: Trace{Steps: []Step{}}}
 	finish := func(err error) (Result, error) {
 		res.Trace.Duration = time.Since(started)
+		if err != nil && errors.Is(context.Cause(ctx), ErrTurnTimeout) {
+			err = fmt.Errorf("%w: %w", ErrTurnTimeout, err)
+		}
 		return res, err
 	}
 
@@ -125,7 +131,7 @@ func (a *Agent) Run(ctx context.Context, t Turn) (Result, error) {
 		m = held
 	}
 	// The timeout counts from getting a model, so time spent in a queue does not eat the turn.
-	ctx, cancel := context.WithTimeout(ctx, a.timeout)
+	ctx, cancel := context.WithTimeoutCause(ctx, a.timeout, ErrTurnTimeout)
 	defer cancel()
 	if t.Caller != nil {
 		ctx = tool.WithCaller(ctx, t.Caller)
@@ -162,7 +168,10 @@ func (a *Agent) Run(ctx context.Context, t Turn) (Result, error) {
 			streamed = true
 			call(t.Stream.Delta, d)
 		})
-		st := Step{Duration: time.Since(callStart), Usage: resp.Usage, Text: resp.Message.Content}
+		st := Step{
+			Duration: time.Since(callStart), Usage: resp.Usage, Text: resp.Message.Content,
+			FinishReason: resp.FinishReason,
+		}
 		res.Usage.PromptTokens += resp.Usage.PromptTokens
 		res.Usage.CompletionTokens += resp.Usage.CompletionTokens
 		if err != nil {
@@ -172,7 +181,10 @@ func (a *Agent) Run(ctx context.Context, t Turn) (Result, error) {
 
 		if len(resp.Message.ToolCalls) == 0 || len(req.Tools) == 0 {
 			res.Trace.Steps = append(res.Trace.Steps, st)
-			ans := &Answer{Text: resp.Message.Content, ToolCalls: toolCalls, Events: res.Events, Steps: res.Trace.Steps}
+			ans := &Answer{
+				Text: resp.Message.Content, FinishReason: resp.FinishReason,
+				ToolCalls: toolCalls, Events: res.Events, Steps: res.Trace.Steps,
+			}
 			retry := a.check(ctx, ans)
 			if retry != "" && retries < a.maxRetries {
 				retries++
@@ -185,6 +197,10 @@ func (a *Agent) Run(ctx context.Context, t Turn) (Result, error) {
 			}
 			if retry != "" {
 				res.Trace.Notes = append(res.Trace.Notes, "retries over, kept: "+retry)
+			}
+			// Only the kept answer is noted: a cut answer a check sent back does not reach the caller.
+			if note := finishNote(resp.FinishReason); note != "" {
+				res.Trace.Notes = append(res.Trace.Notes, note)
 			}
 			res.Text = ans.Text
 			msgs = append(msgs, model.Message{Role: model.RoleAssistant, Content: ans.Text})
@@ -210,14 +226,27 @@ func (a *Agent) Run(ctx context.Context, t Turn) (Result, error) {
 				code = tool.Code(err)
 				out = tool.ErrorJSON(err, tc.Name)
 			}
-			st.Tools = append(st.Tools, ToolTrace{Name: tc.Name, Args: tc.Arguments, Code: code,
-				Result: clip(string(out), a.traceLimit), Duration: time.Since(toolStart)})
+			st.Tools = append(st.Tools, ToolTrace{
+				Name: tc.Name, Args: tc.Arguments, Code: code,
+				Result: clip(string(out), a.traceLimit), Duration: time.Since(toolStart),
+			})
 			msgs = append(msgs, model.Message{Role: model.RoleTool, ToolCallID: tc.ID, Content: string(out)})
 		}
 		res.Trace.Steps = append(res.Trace.Steps, st)
 	}
 	res.Messages = msgs[sent:]
 	return finish(nil)
+}
+
+// finishNote tells the caller that the answer is incomplete; empty for an answer the model finished.
+func finishNote(r model.FinishReason) string {
+	switch r {
+	case model.FinishLength:
+		return "answer cut by the token limit"
+	case model.FinishFiltered:
+		return "answer cut by the provider's content filter"
+	}
+	return ""
 }
 
 // check runs every check in order; each sees the text the previous one left. Non-empty retry notes are joined.

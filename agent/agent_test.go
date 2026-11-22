@@ -368,3 +368,19 @@ func TestTraceClipsResults(t *testing.T) {
 		t.Fatalf("result = %q", got)
 	}
 }
+
+func TestRunNotesTruncatedAnswer(t *testing.T) {
+	m := fake.New(fake.Text("partial answer").WithFinish(model.FinishLength))
+	res, err := New(m).Run(context.Background(), Turn{
+		Messages: []model.Message{{Role: model.RoleUser, Content: "hi"}},
+	})
+	if err != nil || res.Text != "partial answer" {
+		t.Fatalf("text = %q, error = %v, want partial answer", res.Text, err)
+	}
+	if len(res.Trace.Steps) != 1 || res.Trace.Steps[0].FinishReason != model.FinishLength {
+		t.Fatalf("steps = %+v, want one step with FinishLength", res.Trace.Steps)
+	}
+	if !slices.Contains(res.Trace.Notes, "answer cut by the token limit") {
+		t.Fatalf("notes = %v, want truncation warning", res.Trace.Notes)
+	}
+}

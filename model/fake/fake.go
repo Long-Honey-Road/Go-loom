@@ -118,6 +118,12 @@ func (s Step) WithText(text string) Step {
 	return s
 }
 
+// WithFinish sets why the model stopped, e.g. model.FinishLength for an answer cut by the token limit.
+func (s Step) WithFinish(r model.FinishReason) Step {
+	s.reply.FinishReason = r
+	return s
+}
+
 // Stream answers like Chat and replays the text word by word through onDelta.
 func (c *Client) Stream(ctx context.Context, req model.Request, onDelta func(string)) (model.Response, error) {
 	resp, err := c.Chat(ctx, req)

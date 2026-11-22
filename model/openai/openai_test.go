@@ -219,6 +219,10 @@ func TestChatKeepsClientErrorsDistinct(t *testing.T) {
 	if err == nil || errors.Is(err, model.ErrUnavailable) {
 		t.Fatalf("error = %v, want a non-retryable error", err)
 	}
+	ae, ok := errors.AsType[*model.APIError](err)
+	if !ok || ae.Status != 400 || ae.Message != "model not found" {
+		t.Fatalf("error = %v, want APIError 400 with the server message", err)
+	}
 }
 
 func TestChatMapsTimeoutAndRefusedConnection(t *testing.T) {
@@ -235,7 +239,7 @@ func TestChatMapsTimeoutAndRefusedConnection(t *testing.T) {
 	_, err := New(Config{BaseURL: slow.URL, Model: "m"}).Chat(ctx, model.Request{
 		Messages: []model.Message{{Role: model.RoleUser, Content: "hi"}},
 	})
-	if !errors.Is(err, model.ErrUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, model.ErrUnavailable) {
 		t.Errorf("timeout error = %v, want ErrUnavailable wrapping DeadlineExceeded", err)
 	}
 

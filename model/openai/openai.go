@@ -8,7 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"mime"
 	"net/http"
+	"unicode/utf8"
 
 	oai "github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -63,15 +66,22 @@ func (c *Client) Chat(ctx context.Context, req model.Request) (model.Response, e
 		return model.Response{}, fmt.Errorf("%w: no choices", model.ErrBadResponse)
 	}
 
-	return response(completion.Choices[0].Message, completion.Usage)
+	return response(completion.Choices[0], completion.Usage)
 }
 
-func response(msg oai.ChatCompletionMessage, usage oai.CompletionUsage) (model.Response, error) {
+func response(choice oai.ChatCompletionChoice, usage oai.CompletionUsage) (model.Response, error) {
+	reason := finishReason(choice.FinishReason)
+	msg := choice.Message
 	out := model.Message{Role: model.RoleAssistant, Content: msg.Content}
 	for _, tc := range msg.ToolCalls {
 		args := json.RawMessage(tc.Function.Arguments)
 		if !json.Valid(args) {
-			return model.Response{}, fmt.Errorf("%w: tool %q arguments are not JSON", model.ErrBadResponse, tc.Function.Name)
+			cutOff := ""
+			if reason == model.FinishLength {
+				cutOff = " (cut by the token limit)"
+			}
+			return model.Response{}, fmt.Errorf("%w: tool %q arguments are not JSON%s",
+				model.ErrBadResponse, tc.Function.Name, cutOff)
 		}
 		out.ToolCalls = append(out.ToolCalls, model.ToolCall{ID: tc.ID, Name: tc.Function.Name, Arguments: args})
 	}
@@ -81,7 +91,19 @@ func response(msg oai.ChatCompletionMessage, usage oai.CompletionUsage) (model.R
 			PromptTokens:     int(usage.PromptTokens),
 			CompletionTokens: int(usage.CompletionTokens),
 		},
+		FinishReason: reason,
 	}, nil
+}
+
+// finishReason maps the API's finish_reason to loom's.
+func finishReason(s string) model.FinishReason {
+	switch s {
+	case "content_filter":
+		return model.FinishFiltered
+	case "function_call": // the old name of tool_calls
+		return model.FinishToolCalls
+	}
+	return model.FinishReason(s) // "stop", "length" and "tool_calls" match as they are
 }
 
 func (c *Client) params(req model.Request) (oai.ChatCompletionNewParams, error) {
@@ -163,14 +185,61 @@ func message(m model.Message) (oai.ChatCompletionMessageParamUnion, error) {
 
 // classify marks failures worth retrying or escalating as model.ErrUnavailable.
 func classify(err error) error {
-	var apiErr *oai.Error
-	if errors.As(err, &apiErr) {
-		if apiErr.StatusCode == http.StatusTooManyRequests || apiErr.StatusCode >= http.StatusInternalServerError {
-			return fmt.Errorf("%w: %w", model.ErrUnavailable, err)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if apiErr, ok := errors.AsType[*oai.Error](err); ok {
+		return &model.APIError{
+			Status:   apiErr.StatusCode,
+			Message:  serverMassage(apiErr),
+			Endpoint: endpoint(apiErr.Request),
+			Err:      apiErr,
 		}
-		return fmt.Errorf("model request rejected: %w", err)
 	}
 	return fmt.Errorf("%w: %w", model.ErrUnavailable, err)
+}
+
+func truncateUTF8(b []byte, maxBytes int) []byte {
+	if len(b) <= maxBytes {
+		return b
+	}
+	for maxBytes > 0 && !utf8.RuneStart(b[maxBytes]) {
+		maxBytes--
+	}
+	return b[:maxBytes]
+}
+
+const maxMessage = 300
+
+func serverMassage(e *oai.Error) string {
+	switch {
+	case e.Message != "":
+		return cut(e.Message, maxMessage)
+	case e.RawJSON() != "":
+		return cut(e.RawJSON(), maxMessage)
+	case e.Response != nil && e.Response.Body != nil:
+		b, _ := io.ReadAll(io.LimitReader(e.Response.Body, utf8.UTFMax+maxMessage))
+		if len(b) == 0 {
+			return ""
+		}
+		b = truncateUTF8(b, maxMessage)
+		return fmt.Sprintf("%s body %s", e.Response.Header.Get("Content-Type"), b)
+	}
+	return ""
+}
+
+func endpoint(r *http.Request) string {
+	if r == nil || r.URL == nil {
+		return ""
+	}
+	return r.Method + " " + r.URL.Path
+}
+
+func cut(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
 }
 
 // Stream streams the answer; text deltas go to onDelta, tool calls arrive assembled in the response.
@@ -181,7 +250,8 @@ func (c *Client) Stream(ctx context.Context, req model.Request, onDelta func(str
 	}
 	params.StreamOptions = oai.ChatCompletionStreamOptionsParam{IncludeUsage: oai.Bool(true)}
 
-	stream := c.api.Chat.Completions.NewStreaming(ctx, params)
+	var httpResp *http.Response
+	stream := c.api.Chat.Completions.NewStreaming(ctx, params, option.WithResponseInto(&httpResp))
 	defer stream.Close()
 	var acc oai.ChatCompletionAccumulator
 	for stream.Next() {
@@ -195,9 +265,25 @@ func (c *Client) Stream(ctx context.Context, req model.Request, onDelta func(str
 		return model.Response{}, classify(err)
 	}
 	if len(acc.Choices) == 0 {
-		return model.Response{}, fmt.Errorf("%w: empty stream", model.ErrBadResponse)
+		return model.Response{}, emptyStream(httpResp)
 	}
-	return response(acc.Choices[0].Message, acc.Usage)
+	return response(acc.Choices[0], acc.Usage)
+}
+
+// emptyStream explains why a successful HTTP response yielded no completion choices.
+func emptyStream(r *http.Response) error {
+	if r != nil {
+		ct := r.Header.Get("Content-Type")
+		if mediaType, _, err := mime.ParseMediaType(ct); err != nil || mediaType != "text/event-stream" {
+			where := ""
+			if ep := endpoint(r.Request); ep != "" {
+				where = " from " + ep
+			}
+			return fmt.Errorf("%w: expected an event stream, got Content-Type %q%s; check BaseURL",
+				model.ErrBadResponse, ct, where)
+		}
+	}
+	return fmt.Errorf("%w: empty stream: no completion choices received", model.ErrBadResponse)
 }
 
 var _ model.Model = (*Client)(nil)

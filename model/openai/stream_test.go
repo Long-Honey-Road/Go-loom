@@ -149,8 +149,8 @@ func TestStreamTimesOutMidStream(t *testing.T) {
 	defer cancel()
 
 	_, err := New(Config{BaseURL: s.URL, Model: "m"}).Stream(ctx, ask(), func(string) {})
-	if !errors.Is(err, model.ErrUnavailable) {
-		t.Fatalf("error = %v, want ErrUnavailable", err)
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, model.ErrUnavailable) {
+		t.Fatalf("error = %v, want DeadlineExceeded, not ErrUnavailable", err)
 	}
 }
 
@@ -159,5 +159,37 @@ func TestStreamRejectsInvalidRequest(t *testing.T) {
 		model.Request{Messages: []model.Message{{Role: "narrator"}}}, func(string) {})
 	if err == nil || !strings.Contains(err.Error(), "role") {
 		t.Fatalf("error = %v, want unknown role", err)
+	}
+}
+
+func TestStreamPreservesLengthFinishReason(t *testing.T) {
+	s, _ := streamServer(t, []string{
+		chunk(`{"content":"partial answer"}`, ""),
+		chunk(`{}`, "length"),
+		usageChunk,
+	})
+	resp, err := New(Config{BaseURL: s.URL, Model: "m"}).Stream(context.Background(), ask(), func(string) {})
+	if err != nil || resp.FinishReason != model.FinishLength || resp.Message.Content != "partial answer" {
+		t.Fatalf("response = %+v, error = %v, want partial answer with FinishLength", resp, err)
+	}
+}
+
+func TestEmptyStreamContentType(t *testing.T) {
+	for _, tc := range []struct{ contentType, want string }{
+		{"text/html; charset=utf-8", "check BaseURL"},
+		{"Text/Event-Stream; charset=utf-8", "no completion choices"},
+		{"text/event-stream-invalid", "check BaseURL"},
+	} {
+		t.Run(tc.contentType, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", tc.contentType)
+				fmt.Fprint(w, "<html>proxy login</html>")
+			}))
+			t.Cleanup(s.Close)
+			_, err := New(Config{BaseURL: s.URL, Model: "m"}).Stream(context.Background(), ask(), func(string) {})
+			if !errors.Is(err, model.ErrBadResponse) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want ErrBadResponse with %q", err, tc.want)
+			}
+		})
 	}
 }

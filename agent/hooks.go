@@ -26,6 +26,8 @@ type ToolMiddleware func(next ToolFunc) ToolFunc
 type Answer struct {
 	// Text may be rewritten by a check; the next check and the result get the new text.
 	Text string
+	// FinishReason is why the model stopped; model.FinishLength means the text is cut and a check may ask again.
+	FinishReason model.FinishReason
 	// ToolCalls is how many tools ran in this turn so far.
 	ToolCalls int
 	// Events are the tools' events so far.
@@ -42,7 +44,8 @@ type Check func(ctx context.Context, a *Answer) (retry string)
 // Trace is how the turn went, for logs and debugging.
 type Trace struct {
 	Steps []Step `json:"steps"`
-	// Notes are the agent's remarks: retries asked by checks and whether they were granted.
+	// Notes are the agent's remarks: retries asked by checks and whether they were granted, and an answer cut by
+	// the token limit or a content filter.
 	Notes    []string      `json:"notes,omitempty"`
 	Duration time.Duration `json:"duration"`
 }
@@ -52,8 +55,10 @@ type Step struct {
 	Duration time.Duration `json:"duration"`
 	Usage    model.Usage   `json:"usage"`
 	// Text is what the model wrote in this call, also text it wrote before calling tools.
-	Text  string      `json:"text,omitempty"`
-	Tools []ToolTrace `json:"tools,omitempty"`
+	Text string `json:"text,omitempty"`
+	// FinishReason is why the model stopped in this call.
+	FinishReason model.FinishReason `json:"finish_reason,omitempty"`
+	Tools        []ToolTrace        `json:"tools,omitempty"`
 }
 
 // ToolTrace is one tool call.
