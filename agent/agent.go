@@ -74,6 +74,8 @@ type Turn struct {
 	ReasoningEffort string
 	// Caller, if not nil, is put into ctx for policies and handlers (tool.CallerFrom).
 	Caller any
+	// Yield releases the application's execution slot while Suspend waits and reacquires it before returning.
+	Yield func(context.Context, func(context.Context) error) error
 	// Stream receives the turn as it happens; every field is optional.
 	Stream Stream
 }
@@ -120,24 +122,28 @@ func (a *Agent) Run(ctx context.Context, t Turn) (Result, error) {
 	finish := func(err error) (Result, error) {
 		res.Events = events.close()
 		res.Trace.Duration = time.Since(started)
-		if err != nil && errors.Is(context.Cause(ctx), ErrTurnTimeout) {
-			err = fmt.Errorf("%w: %w", ErrTurnTimeout, err)
+		if cause := context.Cause(ctx); err != nil && cause != nil &&
+			(errors.Is(cause, ErrTurnTimeout) || (t.Yield != nil && cause != ctx.Err())) {
+			err = fmt.Errorf("%w: %w", cause, err)
 		}
 		return res, err
 	}
 
-	m := a.model
-	if p, ok := a.model.(model.Provider); ok {
-		held, release, err := p.Acquire(ctx, t.Stream.Waiting)
-		if err != nil {
-			return finish(fmt.Errorf("acquire model: %w", err))
-		}
-		defer release()
-		m = held
+	lease := modelLease{Model: a.model}
+	lease.provider, _ = a.model.(model.Provider)
+	if err := lease.acquire(ctx, t.Stream.Waiting); err != nil {
+		return finish(fmt.Errorf("acquire model: %w", err))
 	}
+	defer lease.release()
+
 	// The timeout counts from getting a model, so time spent in a queue does not eat the turn.
-	ctx, cancel := context.WithTimeoutCause(ctx, a.timeout, ErrTurnTimeout)
-	defer cancel()
+	var stop func()
+	if t.Yield != nil {
+		ctx, stop = suspendableContext(ctx, a.timeout, t, &lease)
+	} else {
+		ctx, stop = context.WithTimeoutCause(ctx, a.timeout, ErrTurnTimeout)
+	}
+	defer stop()
 	if t.Caller != nil {
 		ctx = tool.WithCaller(ctx, t.Caller)
 	}
@@ -147,7 +153,7 @@ func (a *Agent) Run(ctx context.Context, t Turn) (Result, error) {
 	if runtime == nil {
 		runtime = a.tools.Runtime(a.policy)
 	}
-	callModel := a.modelChain(m)
+	callModel := a.modelChain(&lease)
 	callTool := a.toolChain(runtime)
 	var defs []model.ToolDef
 	for _, d := range runtime.Definitions(ctx) {
