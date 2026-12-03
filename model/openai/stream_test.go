@@ -243,3 +243,19 @@ func TestAgentStreamsReasoningSeparatelyFromAnswer(t *testing.T) {
 		t.Errorf("trace steps = %+v, want only the answer", res.Trace.Steps)
 	}
 }
+
+func TestStreamRejectsTextWithoutFinishReason(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n\n", chunk(`{"role":"assistant","content":"unfinished"}`, ""))
+		w.(http.Flusher).Flush()
+	}))
+	defer s.Close()
+
+	var streamed string
+	resp, err := New(Config{BaseURL: s.URL, Model: "m"}).Stream(context.Background(), ask(),
+		model.StreamCallbacks{OnAnswer: func(delta string) { streamed += delta }})
+	if streamed != "unfinished" || !errors.Is(err, model.ErrBadResponse) || resp.Message.Content != "" {
+		t.Fatalf("streamed = %q, response = %+v, error = %v", streamed, resp, err)
+	}
+}

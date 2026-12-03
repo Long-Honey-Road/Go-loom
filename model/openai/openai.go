@@ -298,8 +298,8 @@ func (c *Client) Stream(ctx context.Context, req model.Request, callbacks model.
 		return model.Response{}, emptyStream(httpResp)
 	}
 	choice := acc.Choices[0]
-	if len(choice.Message.ToolCalls) != 0 && choice.FinishReason == "" {
-		return model.Response{}, fmt.Errorf("%w: tool call stream ended without a finish reason", model.ErrBadResponse)
+	if choice.FinishReason == "" {
+		return model.Response{}, fmt.Errorf("%w: stream ended without a finish reason", model.ErrBadResponse)
 	}
 	return response(choice, acc.Usage)
 }
