@@ -89,7 +89,7 @@ type Stream struct {
 	Reset func()
 	// ToolCall: a tool is about to run.
 	ToolCall func(call model.ToolCall)
-	// Event: a tool emitted an event (tool.Emit).
+	// Event delivers tool events in order, even when tools emit from multiple goroutines.
 	Event func(e tool.Event)
 }
 
@@ -115,7 +115,9 @@ func (a *Agent) Run(ctx context.Context, t Turn) (Result, error) {
 	}
 	started := time.Now()
 	res := Result{Trace: Trace{Steps: []Step{}}}
+	events := turnEvents{onEvent: t.Stream.Event}
 	finish := func(err error) (Result, error) {
+		res.Events = events.close()
 		res.Trace.Duration = time.Since(started)
 		if err != nil && errors.Is(context.Cause(ctx), ErrTurnTimeout) {
 			err = fmt.Errorf("%w: %w", ErrTurnTimeout, err)
@@ -138,10 +140,7 @@ func (a *Agent) Run(ctx context.Context, t Turn) (Result, error) {
 	if t.Caller != nil {
 		ctx = tool.WithCaller(ctx, t.Caller)
 	}
-	ctx = tool.WithSink(ctx, func(e tool.Event) {
-		res.Events = append(res.Events, e)
-		call(t.Stream.Event, e)
-	})
+	ctx = tool.WithSink(ctx, events.emit)
 
 	callModel := a.modelChain(m)
 	callTool := a.toolChain()
@@ -191,7 +190,7 @@ func (a *Agent) Run(ctx context.Context, t Turn) (Result, error) {
 			res.Trace.Steps = append(res.Trace.Steps, st)
 			ans := &Answer{
 				Text: resp.Message.Content, FinishReason: resp.FinishReason,
-				ToolCalls: toolCalls, Events: res.Events, Steps: res.Trace.Steps,
+				ToolCalls: toolCalls, Events: events.snapshot(), Steps: res.Trace.Steps,
 			}
 			retry := a.check(ctx, ans)
 			if retry != "" && retries < a.maxRetries {
