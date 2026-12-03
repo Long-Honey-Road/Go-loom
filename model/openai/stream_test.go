@@ -113,6 +113,20 @@ func TestStreamRejectsBrokenToolArguments(t *testing.T) {
 	}
 }
 
+func TestStreamRejectsToolCallsWithoutFinishReason(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		delta := `{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"check","arguments":"{}"}}]}`
+		fmt.Fprintf(w, "data: %s\n\n", chunk(delta, ""))
+	}))
+	defer s.Close()
+
+	resp, err := New(Config{BaseURL: s.URL, Model: "m"}).Stream(context.Background(), ask(), model.StreamCallbacks{})
+	if !errors.Is(err, model.ErrBadResponse) || len(resp.Message.ToolCalls) != 0 {
+		t.Fatalf("calls = %+v, error = %v; want ErrBadResponse and no calls", resp.Message.ToolCalls, err)
+	}
+}
+
 func TestStreamRejectsEmptyStream(t *testing.T) {
 	s, _ := streamServer(t, nil)
 	_, err := New(Config{BaseURL: s.URL, Model: "m"}).Stream(context.Background(), ask(), model.StreamCallbacks{})

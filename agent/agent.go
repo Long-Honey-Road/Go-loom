@@ -215,6 +215,11 @@ func (a *Agent) Run(ctx context.Context, t Turn) (Result, error) {
 			break
 		}
 
+		if note := finishNote(resp.FinishReason); note != "" {
+			res.Trace.Steps = append(res.Trace.Steps, st)
+			return finish(fmt.Errorf("%w: incomplete tool calls: %s", model.ErrBadResponse, note))
+		}
+
 		// Text written before tool calls is thinking aloud, not the answer.
 		if streamed {
 			fire(t.Stream.Reset)
