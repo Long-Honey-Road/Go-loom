@@ -221,6 +221,10 @@ func (a *Agent) Run(ctx context.Context, t Turn) (Result, error) {
 		}
 		msgs = append(msgs, resp.Message)
 		for _, tc := range resp.Message.ToolCalls {
+			if err := ctx.Err(); err != nil {
+				res.Trace.Steps = append(res.Trace.Steps, st)
+				return finish(fmt.Errorf("tool %s: %w", tc.Name, err))
+			}
 			toolCalls++
 			call(t.Stream.ToolCall, tc)
 			toolStart := time.Now()

@@ -101,6 +101,9 @@ func (s Set) Call(ctx context.Context, p Policy, name string, args json.RawMessa
 	if err := t.validate(args); err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	out, err := t.call(withTool(ctx, name), args)
 	if err != nil {
 		return nil, err

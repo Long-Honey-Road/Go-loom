@@ -129,6 +129,25 @@ func TestCallRunsHandlerWithEvents(t *testing.T) {
 	}
 }
 
+func TestCallSkipsHandlerOnCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	called := false
+	set := MustSet(MustDefine("check", "Check status", func(context.Context, struct{}) (bool, error) {
+		called = true
+		return true, nil
+	}))
+	policy := PolicyFunc(func(context.Context, Info) bool {
+		cancel()
+		return true
+	})
+
+	_, err := set.Call(ctx, policy, "check", nil)
+	if called || !errors.Is(err, context.Canceled) {
+		t.Fatalf("handler called = %t, error = %v; want cancellation before the handler", called, err)
+	}
+}
+
 func TestCallErrorsAndExplain(t *testing.T) {
 	s := MustSet(search(t), write(t))
 	readOnly := AllowNames("search")
