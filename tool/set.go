@@ -75,10 +75,18 @@ func (s Set) Get(name string) (Tool, bool) {
 // Defs lists the tools the policy allows in ctx, as the model sees them. A nil policy allows everything.
 func (s Set) Defs(ctx context.Context, p Policy) []model.ToolDef {
 	var out []model.ToolDef
+	for _, d := range s.definitions(ctx, p) {
+		out = append(out, model.ToolDef{Name: d.Name, Description: d.Description, Parameters: d.Parameters})
+	}
+	return out
+}
+
+func (s Set) definitions(ctx context.Context, p Policy) []Definition {
+	var out []Definition
 	for _, name := range s.names {
 		t := s.tools[name]
 		if allowed(ctx, p, t) {
-			out = append(out, model.ToolDef{Name: name, Description: t.info.Description, Parameters: t.params})
+			out = append(out, Definition{Name: name, Description: t.info.Description, Parameters: t.params})
 		}
 	}
 	return out

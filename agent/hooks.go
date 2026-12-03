@@ -18,12 +18,6 @@ type ModelMiddleware func(next ModelFunc) ModelFunc
 // ToolFunc is one tool call inside a turn; it returns the result as JSON or an error the model will see as a code.
 type ToolFunc func(ctx context.Context, call model.ToolCall) (json.RawMessage, error)
 
-// ToolRuntime supplies model-visible tools and enforces access when they are called.
-type ToolRuntime interface {
-	Definitions(ctx context.Context) []model.ToolDef
-	Call(ctx context.Context, call model.ToolCall) (json.RawMessage, error)
-}
-
 // ToolMiddleware wraps tool calls: audit, ask a human to confirm, limit rate, cache. Return tool.ErrForbidden to
 // refuse a call; the model gets "forbidden" and goes on.
 type ToolMiddleware func(next ToolFunc) ToolFunc
@@ -71,7 +65,7 @@ type Step struct {
 type ToolTrace struct {
 	Name string          `json:"name"`
 	Args json.RawMessage `json:"args"`
-	// Code is "ok" or an error code of tool.Code.
+	// Code is "ok" or an error code from tool.Code.
 	Code string `json:"code"`
 	// Result is the JSON the model got, cut to TraceLimit.
 	Result   string        `json:"result"`

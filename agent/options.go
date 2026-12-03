@@ -14,7 +14,7 @@ func Tools(s tool.Set) Option { return func(a *Agent) { a.tools = s } }
 
 // WithToolRuntime delegates tool discovery and execution to the application.
 // A nil runtime restores the default Tools and Policy path.
-func WithToolRuntime(runtime ToolRuntime) Option { return func(a *Agent) { a.toolRuntime = runtime } }
+func WithToolRuntime(runtime tool.Runtime) Option { return func(a *Agent) { a.toolRuntime = runtime } }
 
 // Policy decides which tools the caller in ctx may see and call; nil allows all.
 func Policy(p tool.Policy) Option { return func(a *Agent) { a.policy = p } }

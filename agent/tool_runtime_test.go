@@ -12,15 +12,15 @@ import (
 )
 
 type testToolRuntime struct {
-	list func(context.Context) []model.ToolDef
-	call ToolFunc
+	list func(context.Context) []tool.Definition
+	call func(context.Context, tool.Invocation) (json.RawMessage, error)
 }
 
-func (r testToolRuntime) Definitions(ctx context.Context) []model.ToolDef {
+func (r testToolRuntime) Definitions(ctx context.Context) []tool.Definition {
 	return r.list(ctx)
 }
 
-func (r testToolRuntime) Call(ctx context.Context, call model.ToolCall) (json.RawMessage, error) {
+func (r testToolRuntime) Call(ctx context.Context, call tool.Invocation) (json.RawMessage, error) {
 	return r.call(ctx, call)
 }
 
@@ -34,11 +34,11 @@ func TestRunUsesApplicationToolRuntime(t *testing.T) {
 	}
 	calls := 0
 	runtime := testToolRuntime{
-		list: func(ctx context.Context) []model.ToolDef {
+		list: func(ctx context.Context) []tool.Definition {
 			checkCaller(ctx)
-			return []model.ToolDef{{Name: "check", Parameters: json.RawMessage(`{"type":"object"}`)}}
+			return []tool.Definition{{Name: "check", Parameters: json.RawMessage(`{"type":"object"}`)}}
 		},
-		call: func(ctx context.Context, call model.ToolCall) (json.RawMessage, error) {
+		call: func(ctx context.Context, call tool.Invocation) (json.RawMessage, error) {
 			checkCaller(ctx)
 			calls++
 			if call.Name != "check" || string(call.Arguments) != "{}" {

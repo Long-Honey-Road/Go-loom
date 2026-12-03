@@ -36,7 +36,7 @@ type Agent struct {
 	model        model.Model
 	tools        tool.Set
 	policy       tool.Policy
-	toolRuntime  ToolRuntime
+	toolRuntime  tool.Runtime
 	maxToolSteps int
 	timeout      time.Duration
 	maxRetries   int
@@ -143,13 +143,15 @@ func (a *Agent) Run(ctx context.Context, t Turn) (Result, error) {
 	}
 	ctx = tool.WithSink(ctx, events.emit)
 
+	runtime := a.toolRuntime
+	if runtime == nil {
+		runtime = a.tools.Runtime(a.policy)
+	}
 	callModel := a.modelChain(m)
-	callTool := a.toolChain()
+	callTool := a.toolChain(runtime)
 	var defs []model.ToolDef
-	if a.toolRuntime != nil {
-		defs = a.toolRuntime.Definitions(ctx)
-	} else {
-		defs = a.tools.Defs(ctx, a.policy)
+	for _, d := range runtime.Definitions(ctx) {
+		defs = append(defs, model.ToolDef{Name: d.Name, Description: d.Description, Parameters: d.Parameters})
 	}
 	var msgs []model.Message
 	if t.System != "" {
@@ -292,13 +294,10 @@ func (a *Agent) modelChain(m model.Model) ModelFunc {
 	return f
 }
 
-func (a *Agent) toolChain() ToolFunc {
+func (a *Agent) toolChain(runtime tool.Runtime) ToolFunc {
 	f := ToolFunc(func(ctx context.Context, c model.ToolCall) (json.RawMessage, error) {
-		return a.tools.Call(ctx, a.policy, c.Name, c.Arguments)
+		return tool.Invoke(ctx, runtime, tool.Invocation{Name: c.Name, Arguments: c.Arguments})
 	})
-	if a.toolRuntime != nil {
-		f = a.toolRuntime.Call
-	}
 	for i := len(a.wrapTool) - 1; i >= 0; i-- {
 		f = a.wrapTool[i](f)
 	}
