@@ -1,4 +1,4 @@
-// Package mcp serves a tool.Set over the Model Context Protocol, so any MCP client (Claude Code, MCP Inspector,
+// Package mcp serves a tool.Runtime over the Model Context Protocol, so any MCP client (Claude Code, MCP Inspector,
 // another agent) gets the same tools with the same policy as the agent. Run the returned server on any transport
 // of the official SDK: stdio, streamable HTTP.
 package mcp
@@ -6,6 +6,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -26,11 +27,16 @@ type Options struct {
 // A call of a tool that is not listed also reaches the set, so the client gets the set's refusal
 // ({"error": "forbidden"}) rather than the SDK's "unknown tool". Errors come as {"error", "message"} with isError.
 func NewServer(set tool.Set, policy tool.Policy, caller any, o Options) *sdk.Server {
+	return NewRuntimeServer(set.Runtime(policy), caller, o)
+}
+
+// NewRuntimeServer takes a snapshot of definitions for caller and forwards every tool call to runtime.
+func NewRuntimeServer(runtime tool.Runtime, caller any, o Options) *sdk.Server {
 	srv := sdk.NewServer(&sdk.Implementation{Name: o.Name, Title: o.Title, Version: o.Version},
 		&sdk.ServerOptions{Instructions: o.Instructions})
-	call := handler(set, policy, caller, o.OnEvent)
-	for _, d := range set.Defs(scope(context.Background(), caller, o.OnEvent), policy) {
-		srv.AddTool(&sdk.Tool{Name: d.Name, Description: d.Description, InputSchema: d.Parameters}, call)
+	call := handler(runtime, caller, o.OnEvent)
+	for _, d := range runtime.Definitions(scope(context.Background(), caller, o.OnEvent)) {
+		srv.AddTool(&sdk.Tool{Name: d.Name, Title: d.Title, Description: d.Description, InputSchema: d.Parameters}, call)
 	}
 	srv.AddReceivingMiddleware(func(next sdk.MethodHandler) sdk.MethodHandler {
 		return func(ctx context.Context, method string, req sdk.Request) (sdk.Result, error) {
@@ -43,16 +49,30 @@ func NewServer(set tool.Set, policy tool.Policy, caller any, o Options) *sdk.Ser
 	return srv
 }
 
-func handler(set tool.Set, policy tool.Policy, caller any, onEvent func(tool.Event)) sdk.ToolHandler {
+func handler(runtime tool.Runtime, caller any, onEvent func(tool.Event)) sdk.ToolHandler {
 	return func(ctx context.Context, req *sdk.CallToolRequest) (*sdk.CallToolResult, error) {
-		args := req.Params.Arguments
-		if len(args) == 0 {
-			args = json.RawMessage(`{}`)
+		ctx, done := withHTTPRequestCancellation(ctx)
+		defer done()
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		out, err := set.Call(scope(ctx, caller, onEvent), policy, req.Params.Name, args)
+		var params sdk.CallToolParamsRaw
+		if req.Params != nil {
+			params = *req.Params
+		}
+		in := tool.Invocation{Name: params.Name, Arguments: params.Arguments}
+		out, err := tool.Invoke(scope(ctx, caller, onEvent), runtime, in)
 		if err != nil {
-			text := string(tool.ErrorJSON(err, req.Params.Name))
-			return &sdk.CallToolResult{IsError: true, Content: []sdk.Content{&sdk.TextContent{Text: text}}}, nil
+			payload := tool.ErrorJSON(err, in.Name)
+			result := &sdk.CallToolResult{
+				IsError: true,
+				Content: []sdk.Content{&sdk.TextContent{Text: string(payload)}},
+			}
+			var response *tool.ResponseError
+			if errors.As(err, &response) && response != nil && json.Valid(response.JSON) {
+				result.StructuredContent = payload
+			}
+			return result, nil
 		}
 		return &sdk.CallToolResult{
 			Content:           []sdk.Content{&sdk.TextContent{Text: string(out)}},

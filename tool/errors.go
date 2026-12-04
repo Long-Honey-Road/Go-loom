@@ -27,8 +27,20 @@ const (
 	CodeFailed      = "tool_failed"
 )
 
-// Code maps an error of Set.Call to its code; anything else is CodeFailed.
+// ResponseError carries an application-selected error code and a JSON payload safe to send to its caller.
+type ResponseError struct {
+	Code string
+	JSON json.RawMessage
+}
+
+func (e *ResponseError) Error() string { return e.Code }
+
+// Code returns the error code from a tool call, with CodeFailed as the default.
 func Code(err error) string {
+	var response *ResponseError
+	if errors.As(err, &response) && response != nil && response.Code != "" {
+		return response.Code
+	}
 	switch {
 	case errors.Is(err, ErrUnknownTool):
 		return CodeUnknownTool
@@ -61,8 +73,12 @@ func Explain(err error, name string) (code, message string) {
 	}
 }
 
-// ErrorJSON is Explain as the JSON a model gets instead of a result: {"error": code, "message": text}.
+// ErrorJSON returns an explicit response payload or encodes Explain for the caller.
 func ErrorJSON(err error, name string) json.RawMessage {
+	var response *ResponseError
+	if errors.As(err, &response) && response != nil && json.Valid(response.JSON) {
+		return response.JSON
+	}
 	code, msg := Explain(err, name)
 	b, _ := json.Marshal(map[string]string{"error": code, "message": msg})
 	return b

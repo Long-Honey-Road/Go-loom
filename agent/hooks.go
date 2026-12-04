@@ -65,7 +65,7 @@ type Step struct {
 type ToolTrace struct {
 	Name string          `json:"name"`
 	Args json.RawMessage `json:"args"`
-	// Code is "ok" or an error code of tool.Code.
+	// Code is "ok" or an error code from tool.Code.
 	Code string `json:"code"`
 	// Result is the JSON the model got, cut to TraceLimit.
 	Result   string        `json:"result"`

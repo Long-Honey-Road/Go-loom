@@ -36,6 +36,7 @@ type Agent struct {
 	model        model.Model
 	tools        tool.Set
 	policy       tool.Policy
+	toolRuntime  tool.Runtime
 	maxToolSteps int
 	timeout      time.Duration
 	maxRetries   int
@@ -73,6 +74,8 @@ type Turn struct {
 	ReasoningEffort string
 	// Caller, if not nil, is put into ctx for policies and handlers (tool.CallerFrom).
 	Caller any
+	// Yield releases the application's execution slot while Suspend waits and reacquires it before returning.
+	Yield func(context.Context, func(context.Context) error) error
 	// Stream receives the turn as it happens; every field is optional.
 	Stream Stream
 }
@@ -89,7 +92,7 @@ type Stream struct {
 	Reset func()
 	// ToolCall: a tool is about to run.
 	ToolCall func(call model.ToolCall)
-	// Event: a tool emitted an event (tool.Emit).
+	// Event delivers tool events in order, even when tools emit from multiple goroutines.
 	Event func(e tool.Event)
 }
 
@@ -115,37 +118,47 @@ func (a *Agent) Run(ctx context.Context, t Turn) (Result, error) {
 	}
 	started := time.Now()
 	res := Result{Trace: Trace{Steps: []Step{}}}
+	events := turnEvents{onEvent: t.Stream.Event}
 	finish := func(err error) (Result, error) {
+		res.Events = events.close()
 		res.Trace.Duration = time.Since(started)
-		if err != nil && errors.Is(context.Cause(ctx), ErrTurnTimeout) {
-			err = fmt.Errorf("%w: %w", ErrTurnTimeout, err)
+		if cause := context.Cause(ctx); err != nil && cause != nil &&
+			(errors.Is(cause, ErrTurnTimeout) || (t.Yield != nil && cause != ctx.Err())) {
+			err = fmt.Errorf("%w: %w", cause, err)
 		}
 		return res, err
 	}
 
-	m := a.model
-	if p, ok := a.model.(model.Provider); ok {
-		held, release, err := p.Acquire(ctx, t.Stream.Waiting)
-		if err != nil {
-			return finish(fmt.Errorf("acquire model: %w", err))
-		}
-		defer release()
-		m = held
+	lease := modelLease{Model: a.model}
+	lease.provider, _ = a.model.(model.Provider)
+	if err := lease.acquire(ctx, t.Stream.Waiting); err != nil {
+		return finish(fmt.Errorf("acquire model: %w", err))
 	}
+	defer lease.release()
+
 	// The timeout counts from getting a model, so time spent in a queue does not eat the turn.
-	ctx, cancel := context.WithTimeoutCause(ctx, a.timeout, ErrTurnTimeout)
-	defer cancel()
+	var stop func()
+	if t.Yield != nil {
+		ctx, stop = suspendableContext(ctx, a.timeout, t, &lease)
+	} else {
+		ctx, stop = context.WithTimeoutCause(ctx, a.timeout, ErrTurnTimeout)
+	}
+	defer stop()
 	if t.Caller != nil {
 		ctx = tool.WithCaller(ctx, t.Caller)
 	}
-	ctx = tool.WithSink(ctx, func(e tool.Event) {
-		res.Events = append(res.Events, e)
-		call(t.Stream.Event, e)
-	})
+	ctx = tool.WithSink(ctx, events.emit)
 
-	callModel := a.modelChain(m)
-	callTool := a.toolChain()
-	defs := a.tools.Defs(ctx, a.policy)
+	runtime := a.toolRuntime
+	if runtime == nil {
+		runtime = a.tools.Runtime(a.policy)
+	}
+	callModel := a.modelChain(&lease)
+	callTool := a.toolChain(runtime)
+	var defs []model.ToolDef
+	for _, d := range runtime.Definitions(ctx) {
+		defs = append(defs, model.ToolDef{Name: d.Name, Description: d.Description, Parameters: d.Parameters})
+	}
 	var msgs []model.Message
 	if t.System != "" {
 		msgs = append(msgs, model.Message{Role: model.RoleSystem, Content: t.System})
@@ -191,7 +204,7 @@ func (a *Agent) Run(ctx context.Context, t Turn) (Result, error) {
 			res.Trace.Steps = append(res.Trace.Steps, st)
 			ans := &Answer{
 				Text: resp.Message.Content, FinishReason: resp.FinishReason,
-				ToolCalls: toolCalls, Events: res.Events, Steps: res.Trace.Steps,
+				ToolCalls: toolCalls, Events: events.snapshot(), Steps: res.Trace.Steps,
 			}
 			retry := a.check(ctx, ans)
 			if retry != "" && retries < a.maxRetries {
@@ -215,12 +228,21 @@ func (a *Agent) Run(ctx context.Context, t Turn) (Result, error) {
 			break
 		}
 
+		if note := finishNote(resp.FinishReason); note != "" {
+			res.Trace.Steps = append(res.Trace.Steps, st)
+			return finish(fmt.Errorf("%w: incomplete tool calls: %s", model.ErrBadResponse, note))
+		}
+
 		// Text written before tool calls is thinking aloud, not the answer.
 		if streamed {
 			fire(t.Stream.Reset)
 		}
 		msgs = append(msgs, resp.Message)
 		for _, tc := range resp.Message.ToolCalls {
+			if err := ctx.Err(); err != nil {
+				res.Trace.Steps = append(res.Trace.Steps, st)
+				return finish(fmt.Errorf("tool %s: %w", tc.Name, err))
+			}
 			toolCalls++
 			call(t.Stream.ToolCall, tc)
 			toolStart := time.Now()
@@ -278,9 +300,9 @@ func (a *Agent) modelChain(m model.Model) ModelFunc {
 	return f
 }
 
-func (a *Agent) toolChain() ToolFunc {
+func (a *Agent) toolChain(runtime tool.Runtime) ToolFunc {
 	f := ToolFunc(func(ctx context.Context, c model.ToolCall) (json.RawMessage, error) {
-		return a.tools.Call(ctx, a.policy, c.Name, c.Arguments)
+		return tool.Invoke(ctx, runtime, tool.Invocation{Name: c.Name, Arguments: c.Arguments})
 	})
 	for i := len(a.wrapTool) - 1; i >= 0; i-- {
 		f = a.wrapTool[i](f)

@@ -297,7 +297,11 @@ func (c *Client) Stream(ctx context.Context, req model.Request, callbacks model.
 	if len(acc.Choices) == 0 {
 		return model.Response{}, emptyStream(httpResp)
 	}
-	return response(acc.Choices[0], acc.Usage)
+	choice := acc.Choices[0]
+	if len(choice.Message.ToolCalls) != 0 && choice.FinishReason == "" {
+		return model.Response{}, fmt.Errorf("%w: tool call stream ended without a finish reason", model.ErrBadResponse)
+	}
+	return response(choice, acc.Usage)
 }
 
 // emptyStream explains why a successful HTTP response yielded no completion choices.
