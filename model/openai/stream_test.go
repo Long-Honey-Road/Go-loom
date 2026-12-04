@@ -113,6 +113,31 @@ func TestStreamRejectsBrokenToolArguments(t *testing.T) {
 	}
 }
 
+func TestStreamKeepsFinishReasonBeforeTrailingChoice(t *testing.T) {
+	s, _ := streamServer(t, []string{
+		chunk(`{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"check","arguments":"{}"}}]}`, ""),
+		chunk(`{}`, "tool_calls"),
+		chunk(`{}`, ""),
+		usageChunk,
+	})
+	resp, err := New(Config{BaseURL: s.URL, Model: "m"}).Stream(context.Background(), ask(), model.StreamCallbacks{})
+	if err != nil || resp.FinishReason != model.FinishToolCalls || len(resp.Message.ToolCalls) != 1 {
+		t.Fatalf("response = %+v, error = %v; want one completed tool call", resp, err)
+	}
+}
+
+func TestStreamRequiresFinishReasonAfterMoreToolArguments(t *testing.T) {
+	s, _ := streamServer(t, []string{
+		chunk(`{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"check","arguments":"{"}}]}`, ""),
+		chunk(`{}`, "tool_calls"),
+		chunk(`{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]}`, ""),
+	})
+	resp, err := New(Config{BaseURL: s.URL, Model: "m"}).Stream(context.Background(), ask(), model.StreamCallbacks{})
+	if !errors.Is(err, model.ErrBadResponse) || len(resp.Message.ToolCalls) != 0 {
+		t.Fatalf("calls = %+v, error = %v; want ErrBadResponse and no calls", resp.Message.ToolCalls, err)
+	}
+}
+
 func TestStreamRejectsToolCallsWithoutFinishReason(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
