@@ -270,10 +270,24 @@ func (c *Client) Stream(ctx context.Context, req model.Request, callbacks model.
 	stream := c.api.Chat.Completions.NewStreaming(ctx, params, option.WithResponseInto(&httpResp))
 	defer stream.Close()
 	var acc oai.ChatCompletionAccumulator
+	var finish string
 	for stream.Next() {
-
 		chunk := stream.Current()
-		acc.AddChunk(chunk)
+		if acc.AddChunk(chunk) {
+			for _, choice := range chunk.Choices {
+				if choice.Index != 0 {
+					continue
+				}
+				delta := choice.Delta
+				// The SDK clears the finish reason even for an empty trailing choice.
+				if choice.FinishReason != "" {
+					finish = choice.FinishReason
+				} else if finish != "" && (delta.Content != "" || delta.Refusal != "" ||
+					len(delta.ToolCalls) != 0 || readReasoning(delta.JSON.ExtraFields) != "") {
+					finish = ""
+				}
+			}
+		}
 
 		if len(chunk.Choices) == 0 {
 			continue
@@ -298,9 +312,10 @@ func (c *Client) Stream(ctx context.Context, req model.Request, callbacks model.
 		return model.Response{}, emptyStream(httpResp)
 	}
 	choice := acc.Choices[0]
-	if len(choice.Message.ToolCalls) != 0 && choice.FinishReason == "" {
-		return model.Response{}, fmt.Errorf("%w: tool call stream ended without a finish reason", model.ErrBadResponse)
+	if finish == "" {
+		return model.Response{}, fmt.Errorf("%w: stream ended without a finish reason", model.ErrBadResponse)
 	}
+	choice.FinishReason = finish
 	return response(choice, acc.Usage)
 }
 
